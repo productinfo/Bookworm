@@ -111,6 +111,8 @@
 </template>
 
 <script>
+import { askQuietly, watchForOutsideChanges } from '@/scripts/utils/outsideChanges.js'
+
 function debounce(func, wait, immediate) {
     var timeout
     return function() {
@@ -278,12 +280,6 @@ export default {
             }
             this.paginator.currentPage = page
             this.loading = true
-            var route = this.route.split('?')
-            if(route.length > 1) {
-                route = this.route + '&'
-            } else {
-                route = this.route + '?'
-            }
 
             if(this.checkboxes) { // reset checkboxes
                 this.selectedCheckboxesVirtual = []
@@ -295,7 +291,7 @@ export default {
 
             let currentDataFreshnessTimestamp = new Date().getTime()
 
-            axios.get(`${route}page=${page}&filter=${encodeURIComponent(this.filter)}&sort_by=${this.sortField}&sort_order=${this.sortOrder}&limit=${this.limit ? this.limit : ''}`).then(response => {
+            axios.get(this.itemsUrl(page)).then(response => {
                 response = response.data
                 if(!response.paginator) {
                     console.error('%cDataTable', 'font-weight: bold', 'Given route does not implement laravel pagination')
@@ -308,17 +304,39 @@ export default {
                     this.currentDataFreshnessTimestamp = currentDataFreshnessTimestamp
                 }
 
-                this.items = response.paginator.data
-                this.paginator.currentPage = response.paginator.current_page
-                this.paginator.lastPage = response.paginator.last_page
-                this.paginator.from = response.paginator.from
-                this.paginator.to = response.paginator.to
-                this.paginator.total = response.paginator.total
-                this.paginator.unfilteredTotal = response.unfiltered_total
+                this.showItems(response)
                 this.loading = false
                 this.refreshingDataTable = false
                 this.$emit('loaded')
             })
+        },
+        itemsUrl(page) {
+            const route = this.route + (this.route.includes('?') ? '&' : '?')
+            return `${route}page=${page}&filter=${encodeURIComponent(this.filter)}&sort_by=${this.sortField}&sort_order=${this.sortOrder}&limit=${this.limit ? this.limit : ''}`
+        },
+        showItems(data) {
+            this.shownData = JSON.stringify(data)
+            this.items = data.paginator.data
+            this.paginator.currentPage = data.paginator.current_page
+            this.paginator.lastPage = data.paginator.last_page
+            this.paginator.from = data.paginator.from
+            this.paginator.to = data.paginator.to
+            this.paginator.total = data.paginator.total
+            this.paginator.unfilteredTotal = data.unfiltered_total
+        },
+        async loadOutsideChange() {
+            const url = this.itemsUrl(this.paginator.currentPage)
+            const shown = this.shownData
+            if (!shown || this.loading) {
+                return
+            }
+
+            const { data } = await askQuietly(url)
+
+            // Another page, filter or refresh asked for meanwhile makes this answer old.
+            if (this.shownData === shown && !this.loading && url === this.itemsUrl(this.paginator.currentPage) && JSON.stringify(data) !== shown) {
+                return data
+            }
         },
         refreshDataTable() {
             this.refreshingDataTable = true
@@ -345,6 +363,10 @@ export default {
         if(this.checkboxes) {
             this.$emit('update:selectedCheckboxes', [])
         }
+        this.stopWatching = watchForOutsideChanges(this.loadOutsideChange, this.showItems)
+    },
+    beforeUnmount() {
+        this.stopWatching()
     }
 }
 </script>

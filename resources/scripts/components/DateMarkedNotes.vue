@@ -55,7 +55,8 @@ export default {
     emits: ['update:modelValue'],
     data() {
         return {
-            notes: JSON.parse(JSON.stringify(this.modelValue)),
+            // Null when the book has no notes yet.
+            notes: JSON.parse(JSON.stringify(this.modelValue)) ?? [],
             editingNoteIndex: null,
             editingNote: {
                 date: '',
@@ -65,7 +66,7 @@ export default {
     },
     watch: {
         modelValue(val) {
-            this.notes = JSON.parse(JSON.stringify(val))
+            this.notes = JSON.parse(JSON.stringify(val)) ?? []
         }
     },
     methods: {
@@ -113,6 +114,10 @@ export default {
             }
         },
         handleNoteBlur(e, index) {
+            // Closing the editor removes the focused field, which also blurs it.
+            if (this.editingNoteIndex !== index) {
+                return
+            }
             const next = e.relatedTarget
             if (!next || !next.classList) {
                 this.saveNote(index)

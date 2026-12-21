@@ -1,12 +1,15 @@
 import Toastify from 'toastify-js'
 import "toastify-js/src/toastify.css"
 
+// Toastify reads its text option as HTML, and messages can hold names people typed.
+const asText = message => Object.assign(document.createElement('span'), { textContent: message })
+
 export default {
     install: (app, options) => {
         app.config.globalProperties.$snotify = {
             info(message) {
                 Toastify({
-                    text: message,
+                    node: asText(message),
                     duration: 3000,
                     close: true,
                     gravity: 'bottom',
@@ -17,7 +20,7 @@ export default {
             },
             error(message) {
                 Toastify({
-                    text: message,
+                    node: asText(message),
                     duration: 3000,
                     close: true,
                     gravity: 'bottom',
@@ -28,7 +31,7 @@ export default {
             },
             success(message) {
                 Toastify({
-                    text: message,
+                    node: asText(message),
                     duration: 3000,
                     close: true,
                     gravity: 'bottom',

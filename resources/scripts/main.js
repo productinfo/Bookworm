@@ -51,17 +51,32 @@ const processQueue = (error, token = null) => {
     failedQueue = []
 }
 
+// Unless the page holds text that would be lost
+const goToLogin = request => {
+    if (!request.keepPage) {
+        window.location.href = '/login'
+    }
+}
+
 axios.interceptors.response.use(response => {
     return response
 }, error => {
     const originalRequest = error.config
+
+    // No answer at all, so callers get a message in the place they look for one
+    if (!error.response) {
+        return Promise.reject({ data: 'Could not reach Bookworm. Check your connection and try again.' })
+    }
 
     // If we get a 401 or 419 error, try to refresh the CSRF token and retry
     if ((error.response.status === 401 || error.response.status === 419) && !originalRequest._retry) {
         if (isRefreshing) {
             // If we're already refreshing, queue this request
             return new Promise((resolve, reject) => {
-                failedQueue.push({ resolve, reject })
+                failedQueue.push({ resolve, reject: err => {
+                    goToLogin(originalRequest)
+                    reject(err)
+                } })
             }).then(() => {
                 return axios(originalRequest)
             }).catch(err => {
@@ -74,7 +89,8 @@ axios.interceptors.response.use(response => {
 
         // Fetch a fresh CSRF token by making a simple GET request
         // Laravel will automatically set a new XSRF-TOKEN cookie
-        return axios.get('/')
+        // It must not come back here itself when that fails, or both would wait for each other
+        return axios.get('/', { _retry: true })
             .then(() => {
                 isRefreshing = false
                 processQueue(null, null)
@@ -86,7 +102,7 @@ axios.interceptors.response.use(response => {
                 processQueue(refreshErr, null)
 
                 // If refreshing fails, user is likely logged out - redirect to login
-                window.location.href = '/login'
+                goToLogin(originalRequest)
                 return Promise.reject(refreshErr)
             })
     }

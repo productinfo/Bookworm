@@ -66,6 +66,7 @@ export default {
 
 .search-box > input {
     width: 30em;
+    max-width: 100%;
     padding: 5px 10px;
     border: 1px solid #d0d0d0;
     border-radius: 3px;

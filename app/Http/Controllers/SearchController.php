@@ -32,7 +32,7 @@ class SearchController extends Controller
                 ),
                 ', '
             ) as author,
-            (SELECT status FROM user_books WHERE user_books.book_id = books.id AND user_books.user_id = ?) as user_status
+            (SELECT status FROM user_books WHERE user_books.book_id = books.id AND user_books.user_id = ? AND user_books.deleted_at IS NULL) as user_status
         ", [Auth::id()])
         ->leftJoin('book_types', 'book_types.id', 'books.book_type_id')
         ->leftJoin('book_authors', 'book_authors.book_id', 'books.id')

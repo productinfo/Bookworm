@@ -2,12 +2,11 @@
 
 namespace App\Http\Controllers;
 
-use App\Classes\Formatter;
-use App\Models\Author;
 use App\Models\Book;
 use App\Classes\Paginator;
 use App\Models\BookAuthor;
 use App\Models\BookSeries;
+use App\Services\Library;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Auth;
 use Illuminate\Support\Facades\DB;
@@ -19,39 +18,7 @@ class ManageBooksController extends Controller
         $bookColumn = "CASE WHEN series.name IS NOT NULL THEN CONCAT(books.name, ' (', series.name, ' #', book_series.index, ')') ELSE books.name END";
 
         $result = Paginator::generate(
-            Book::selectRaw("
-                books.id,
-                books.name,
-                books.book_type_id,
-                book_types.name as book_type,
-                books.cover_image_url,
-                MIN(book_series.series_id) as series_id,
-                CASE
-                    WHEN COUNT(book_series.series_id) > 0 THEN
-                        json_agg(
-                            json_build_object(
-                                'name', series.name,
-                                'index', book_series.index
-                            )
-                        ) FILTER (WHERE series.name IS NOT NULL)
-                    ELSE '[]'::json
-                END as series_info,
-                string_agg(
-                    concat(
-                        authors.name,
-                        CASE WHEN book_authors.role IS NOT NULL THEN CONCAT(' (', book_authors.role, ')') ELSE '' END
-                    ),
-                    ', '
-                    ORDER BY book_authors.id
-                ) as author,
-                (SELECT status FROM user_books WHERE user_books.book_id = books.id AND user_books.user_id = ?) as user_status
-            ", [Auth::id()])
-            ->join('book_types', 'book_types.id', 'books.book_type_id')
-            ->leftJoin('book_authors', 'book_authors.book_id', 'books.id')
-            ->leftJoin('authors', 'authors.id', 'book_authors.author_id')
-            ->leftJoin('book_series', 'book_series.book_id', 'books.id')
-            ->leftJoin('series', 'series.id', 'book_series.series_id')
-            ->groupBy('books.id', 'book_types.id'),
+            Library::books(Auth::id()),
             [
                 'sortBy' => 'books.updated_at',
                 'sortOrder' => 'DESC',
@@ -63,54 +30,7 @@ class ManageBooksController extends Controller
             $request
         );
 
-        $result['paginator']->transform(function($item) {
-            $item->series_info = $item->series_info ? json_decode($item->series_info, true) : [];
-
-            // Remove duplicates from series_info
-            if (!empty($item->series_info)) {
-                $unique_series = [];
-                $seen = [];
-
-                foreach ($item->series_info as $series) {
-                    $key = $series['name'] . '_' . $series['index'];
-                    if (!isset($seen[$key])) {
-                        $seen[$key] = true;
-                        $unique_series[] = $series;
-                    }
-                }
-
-                usort($unique_series, function($a, $b) {
-                    return $a['index'] <=> $b['index'];
-                });
-
-                $item->series_info = $unique_series;
-            }
-
-            // Remove duplicate authors while maintaining order
-            if (!empty($item->author)) {
-                $authors = explode(', ', $item->author);
-                $unique_authors = [];
-                $seen_authors = [];
-
-                foreach ($authors as $author) {
-                    if (!isset($seen_authors[$author])) {
-                        $seen_authors[$author] = true;
-                        $unique_authors[] = $author;
-                    }
-                }
-
-                $item->author = implode(', ', $unique_authors);
-            }
-
-            $item->series_display_name = Formatter::formatSeriesInfo($item->series_info);
-            $item->display_name = $item->name;
-
-            if (!empty($item->series_display_name)) {
-                $item->display_name .= ' (' . $item->series_display_name . ')';
-            }
-
-            return $item;
-        });
+        $result['paginator']->transform(fn ($item) => Library::present($item));
 
         return $result;
     }
@@ -122,51 +42,15 @@ class ManageBooksController extends Controller
 
     public function store(Request $request)
     {
-        DB::beginTransaction();
-
         try {
-            $bookId = Book::create([
-                'name' => $request->name,
-                'book_type_id' => $request->book_type_id,
-                'cover_image_url' => $request->cover_image_url
-            ])->id;
-
-            foreach($request->authors as $author) {
-                $authorId = $author['author_id'] ?? null;
-
-                if (!$authorId && !empty($author['author_name'])) {
-                    $authorId = Author::firstOrCreate(
-                        ['name' => $author['author_name']],
-                        ['created_by' => Auth::id(), 'updated_by' => Auth::id()]
-                    )->id;
-                }
-
-                if ($authorId) {
-                    BookAuthor::create([
-                        'book_id' => $bookId,
-                        'author_id' => $authorId,
-                        'role' => $author['role'] ?? null
-                    ]);
-                }
-            }
-
-            if(isset($request->series) && count($request->series) > 0) {
-                foreach($request->series as $series) {
-                    BookSeries::create([
-                        'index' => $series['index'] ?? null,
-                        'book_id' => $bookId,
-                        'series_id' => $series['series_id']
-                    ]);
-                }
-            }
-
-            DB::commit();
+            $bookId = Library::createBook(
+                $request->only('name', 'book_type_id', 'cover_image_url'),
+                $request->authors,
+                $request->series ?? []
+            );
 
             return response()->json(['id' => $bookId]);
-
         } catch(\Throwable $e) {
-            DB::rollBack();
-
             if($this->stringContains($e->getMessage(), 'duplicate key value violates unique constraint "book_id_author_id_unique"')) {
                 return response('Duplicate author in book', 400);
             }
@@ -181,42 +65,18 @@ class ManageBooksController extends Controller
 
     public function update(Request $request, $id)
     {
-        DB::beginTransaction();
-
         try {
-            Book::where('id', $id)->update([
-                'name' => $request->name,
-                'book_type_id' => $request->book_type_id,
-                'cover_image_url' => $request->cover_image_url
-            ]);
-
-            if(count($request->authors) > 0) {
-                BookAuthor::where('book_id', $id)->delete();
-
-                foreach($request->authors as $author) {
-                    BookAuthor::create([
-                        'book_id' => $id,
-                        'author_id' => $author['author_id'],
-                        'role' => $author['role'] ?? null
-                    ]);
-                }
-            }
-
-            BookSeries::where('book_id', $id)->delete();
-            if(isset($request->series) && count($request->series) > 0) {
-                foreach($request->series as $series) {
-                    BookSeries::create([
-                        'index' => $series['index'] ?? null,
-                        'book_id' => $id,
-                        'series_id' => $series['series_id']
-                    ]);
-                }
-            }
-
-            DB::commit();
+            Library::updateBook(
+                $id,
+                [
+                    'name' => $request->name,
+                    'book_type_id' => $request->book_type_id,
+                    'cover_image_url' => $request->cover_image_url
+                ],
+                $request->authors,
+                $request->series ?? []
+            );
         } catch(\Throwable $e) {
-            DB::rollBack();
-
             if($this->stringContains($e->getMessage(), 'duplicate key value violates unique constraint "book_id_author_id_unique"')) {
                 return response('Duplicate author in book', 400);
             }
@@ -242,7 +102,7 @@ class ManageBooksController extends Controller
         } catch(\Throwable $e) {
             DB::rollBack();
 
-            return response('Entry in use', 500);
+            return response("This book is still on someone's list or in a Recycle Bin, so it can't be deleted", 500);
         }
     }
 

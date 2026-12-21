@@ -23,6 +23,7 @@
                     <router-link to="/" class="ml-1em nav-link" active-class="nav-link-active">Home</router-link>
                     <router-link to="/manage/books" class="ml-1em nav-link" active-class="nav-link-active">Books</router-link>
                     <router-link to="/import" class="ml-1em nav-link" active-class="nav-link-active">Import</router-link>
+                    <router-link to="/connect-ai-apps" class="ml-1em nav-link" active-class="nav-link-active">Connect AI Apps</router-link>
                 </div>
 
                 <div class="ml-1em navbar-search">
@@ -41,7 +42,7 @@
             </div>
         </nav>
         <div class="p-1em">
-            <router-view></router-view>
+            <router-view :key="$route.path"></router-view>
         </div>
         <Modal v-model:showModal="showModal" v-if="showModal">
             <Book :book-id="selectedBookId"></Book>
@@ -214,6 +215,17 @@ export default {
 @media (max-width: 1024px) and (min-width: 769px) {
     .navbar-responsive {
         padding: 0.75em;
+    }
+
+    /* The search box gives way, so the links stay on one line and Logout stays in view. */
+    .navbar-responsive > div:first-child,
+    .navbar-search {
+        min-width: 0;
+    }
+
+    .navbar-menu {
+        flex-shrink: 0;
+        white-space: nowrap;
     }
 }
 

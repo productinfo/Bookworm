@@ -9,6 +9,7 @@ use App\Models\BookType;
 use App\Models\UserBook;
 use App\Models\BookAuthor;
 use Illuminate\Foundation\Testing\RefreshDatabase;
+use PHPUnit\Framework\Attributes\Test;
 use Tests\TestCase;
 
 class AddToListTest extends TestCase
@@ -51,7 +52,7 @@ class AddToListTest extends TestCase
         return Book::find($id);
     }
 
-    /** @test */
+    #[Test]
     public function search_books_returns_user_status()
     {
         $user = $this->createUser();
@@ -70,7 +71,7 @@ class AddToListTest extends TestCase
         $response->assertJsonFragment(['user_status' => 'TO_READ']);
     }
 
-    /** @test */
+    #[Test]
     public function search_books_returns_null_user_status_for_unadded_books()
     {
         $user = $this->createUser();
@@ -83,7 +84,7 @@ class AddToListTest extends TestCase
         $response->assertJsonFragment(['user_status' => null]);
     }
 
-    /** @test */
+    #[Test]
     public function manage_books_index_returns_user_status()
     {
         $user = $this->createUser();
@@ -104,7 +105,7 @@ class AddToListTest extends TestCase
         $this->assertEquals('READ', $found['user_status']);
     }
 
-    /** @test */
+    #[Test]
     public function add_to_list_creates_user_book()
     {
         $user = $this->createUser();
@@ -123,7 +124,7 @@ class AddToListTest extends TestCase
         ]);
     }
 
-    /** @test */
+    #[Test]
     public function add_to_list_requires_valid_status()
     {
         $user = $this->createUser();
@@ -137,7 +138,7 @@ class AddToListTest extends TestCase
         $response->assertStatus(422);
     }
 
-    /** @test */
+    #[Test]
     public function create_book_returns_new_book_id()
     {
         $user = $this->createUser();
@@ -162,7 +163,7 @@ class AddToListTest extends TestCase
         $this->assertDatabaseHas('books', ['name' => 'New Book']);
     }
 
-    /** @test */
+    #[Test]
     public function create_book_auto_creates_author_by_name()
     {
         $user = $this->createUser();

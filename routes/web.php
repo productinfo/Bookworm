@@ -6,7 +6,9 @@ use App\Http\Controllers\ImportController;
 use App\Http\Controllers\SearchController;
 use App\Http\Controllers\UserBooksController;
 use App\Http\Controllers\ManageBooksController;
+use App\Http\Controllers\ConnectedAppsController;
 use App\Http\Controllers\ManageSeriesController;
+use App\Http\Controllers\RecycleBinController;
 use App\Http\Controllers\Resources\AuthorController;
 use App\Http\Controllers\Resources\BookTypeController;
 
@@ -39,4 +41,12 @@ Route::group([ 'prefix' => '/json', 'middleware' => 'auth'], function() {
     Route::get('/books/{id}', [BookController::class, 'getBook']);
     Route::post('/books/{id}', [BookController::class, 'postBook']);
     Route::post('/books/{id}/add-to-list', [BookController::class, 'addToList']);
+
+    Route::get('/recycle-bin', [RecycleBinController::class, 'index']);
+    Route::delete('/recycle-bin', [RecycleBinController::class, 'empty']);
+    Route::post('/recycle-bin/{id}/restore', [RecycleBinController::class, 'restore']);
+    Route::delete('/recycle-bin/{id}', [RecycleBinController::class, 'destroy']);
+
+    Route::get('/connected-apps', [ConnectedAppsController::class, 'index']);
+    Route::delete('/connected-apps/{id}', [ConnectedAppsController::class, 'destroy']);
 });

@@ -1,5 +1,6 @@
 <template>
     <div class="book-form-container" v-if="loaded">
+        <ChangedElsewhere v-if="changedElsewhere" @load="fetchBook" />
         <div class="book-header">
             <h1 class="book-title">{{ book.book }}</h1>
             <p class="book-author">by {{ book.author }}</p>
@@ -54,7 +55,7 @@
                     <div class="form-group">
                         <label class="form-label">Notes</label>
                         <PlainNotes v-if="book.notes_type === 1" v-model="book.notes" />
-                        <DateMarkedNotes v-if="book.notes_type === 2" v-model="book.notes" />
+                        <DateMarkedNotes v-if="book.notes_type === 2" ref="dateMarkedNotes" v-model="book.notes" />
                     </div>
                 </div>
             </div>
@@ -63,21 +64,17 @@
 </template>
 
 <script>
+import ChangedElsewhere from '@/scripts/components/ChangedElsewhere.vue'
 import DateMarkedNotes from '@/scripts/components/DateMarkedNotes.vue'
 import PlainNotes from '@/scripts/components/PlainNotes.vue'
 import { ratings } from '@/scripts/sharedData.js'
 import { setDocumentTitle } from '@/scripts/utils/title.js'
-
-function debounce(fn, delay) {
-    let timeoutID;
-    return function(...args) {
-        clearTimeout(timeoutID);
-        timeoutID = setTimeout(() => fn.apply(this, args), delay);
-    };
-}
+import { askQuietly, checkOpenPages, watchForOutsideChanges } from '@/scripts/utils/outsideChanges.js'
+import { findArrivedSave, gotNoAnswer } from '@/scripts/utils/unansweredSaves.js'
 
 export default {
     components: {
+        ChangedElsewhere,
         DateMarkedNotes,
         PlainNotes
     },
@@ -88,36 +85,152 @@ export default {
         return {
             loaded: false,
             book: {},
+            // The book as last saved, as JSON.
             originalBook: null,
-            ratings,
-            autosaveDebounced: null
+            // The server's last answer for this book, as JSON, and the revision in it.
+            serverCopy: null,
+            revision: null,
+            saving: false,
+            // The copies sent since the last answered save, which may or may not have arrived.
+            unanswered: [],
+            changedElsewhere: false,
+            ratings
         }
     },
     methods: {
         fetchBook() {
             let loader = this.$loading.show()
             axios.get(`/json/books/${this.bookId}`).then(response => {
-                this.book = response.data
-                this.originalBook = JSON.parse(JSON.stringify(this.book))
-                if (this.book.book) {
-                    setDocumentTitle(this.book.book)
-                }
+                this.showBook(response.data)
                 loader.hide()
                 this.autoScrollPageToBottom()
+            }).catch(() => {
+                loader.hide()
+                this.$snotify.error('Could not load the book')
             })
         },
+        showBook(data) {
+            const { revision, ...book } = data
+            // Null when the book is not on the list, where the other fields start empty.
+            book.notes_type ??= 1
+            clearTimeout(this.autosaveTimer)
+            // A note left open holds text from the old copy, and saving it would undo the new one.
+            this.$refs.dateMarkedNotes?.cancelEdit()
+            this.showingServerCopy = true
+            this.book = book
+            this.originalBook = JSON.stringify(book)
+            this.serverCopy = JSON.stringify(data)
+            this.revision = revision
+            this.unanswered = []
+            this.changedElsewhere = false
+            this.loaded = true
+            if (book.book) {
+                setDocumentTitle(book.book)
+            }
+        },
+        hasUnsavedEdits() {
+            const noteOpen = this.$refs.dateMarkedNotes && this.$refs.dateMarkedNotes.editingNoteIndex !== null
+            return noteOpen || this.saving || this.unanswered.length > 0 || JSON.stringify(this.book) !== this.originalBook
+        },
+        async loadOutsideChange() {
+            if (!this.loaded || this.changedElsewhere || this.hasUnsavedEdits()) {
+                return
+            }
+
+            const known = this.serverCopy
+            const { data } = await askQuietly(`/json/books/${this.bookId}`)
+
+            // A save or an edit made here meanwhile makes this answer old.
+            if (this.serverCopy === known && !this.hasUnsavedEdits() && JSON.stringify(data) !== known) {
+                return data
+            }
+        },
         autosaveBook() {
-            if (this.originalBook && JSON.stringify(this.book) === JSON.stringify(this.originalBook)) {
+            if (this.changedElsewhere) {
+                return
+            }
+
+            // Only a book on the list can be saved, and its status puts it there.
+            if (!this.book.status) {
+                this.$snotify.info('Choose a status to put this book on your list. Until then nothing here is saved.')
+                return
+            }
+
+            // One save at a time, since each one needs the revision the last one made.
+            if (this.saving) {
+                this.saveAgain = true
+                return
+            }
+
+            const book = JSON.stringify(this.book)
+
+            // An edit undone after its save got no answer may be on the server, and has to be undone there too.
+            if (book === this.originalBook && !this.unanswered.length) {
                 this.$snotify.info('Nothing to save')
                 return
             }
 
-            axios.post(`/json/books/${this.book.id}`, this.book).then(() => {
+            this.saving = true
+            axios.post(`/json/books/${this.book.id}`, { ...this.book, revision: this.revision }, { keepPage: true }).then(({ data }) => {
                 this.$snotify.success('Book Autosaved')
-                this.originalBook = JSON.parse(JSON.stringify(this.book))
-            }).catch(response => {
+                this.originalBook = book
+                this.unanswered = []
+                // A title or author changed elsewhere is not on the page yet, so the next check has to show it.
+                this.serverCopy = data.book === this.book.book && data.author === this.book.author ? JSON.stringify(data) : ''
+                this.revision = data.revision
+                // The list or the book's own page can be open behind this one, or have replaced it.
+                checkOpenPages()
+            }).catch(async response => {
+                if (response.status === 401) {
+                    this.$snotify.error(this.left
+                        ? `Your last change to ${this.book.book} was not saved, because you are signed out`
+                        : 'Not saved, because you are signed out. Sign in again in another tab, then change something here to save it.')
+                    return
+                }
+                if (response.status === 409) {
+                    let arrived
+                    try {
+                        arrived = await findArrivedSave(this.book.id, this.unanswered)
+                    } catch {
+                        this.tellNoAnswer()
+                        return
+                    }
+                    if (arrived) {
+                        this.originalBook = JSON.stringify(arrived.copy)
+                        this.revision = arrived.revision
+                        this.unanswered = []
+                        if (JSON.stringify(this.book) === this.originalBook) {
+                            this.$snotify.success('Book Autosaved')
+                        } else {
+                            this.saveAgain = true
+                        }
+                        return
+                    }
+                    this.changedElsewhere = true
+                    // The notice has nowhere to show once the page is left.
+                    if (this.left) {
+                        this.$snotify.error(`${this.book.book} was changed somewhere else, so your last change to it was not saved`)
+                    }
+                    return
+                }
+                if (gotNoAnswer(response)) {
+                    this.unanswered.push(JSON.parse(book))
+                    this.tellNoAnswer()
+                    return
+                }
                 this.$snotify.error(response.data)
+            }).finally(() => {
+                this.saving = false
+                if (this.saveAgain) {
+                    this.saveAgain = false
+                    this.autosaveBook()
+                }
             })
+        },
+        tellNoAnswer() {
+            this.$snotify.error(this.left
+                ? `Your last change to ${this.book.book} may not be saved, because Bookworm did not answer`
+                : 'This may not be saved, because Bookworm did not answer. Once you are back online, change something here to save it.')
         },
         handleNotesTypeChange(event) {
             const newType = parseInt(event.target.value)
@@ -152,20 +265,23 @@ export default {
     watch: {
         book: {
             handler() {
-                if (!this.loaded) {
-                    this.loaded = true
+                if (this.showingServerCopy) {
+                    this.showingServerCopy = false
                     return
                 }
-                if (!this.autosaveDebounced) {
-                    this.autosaveDebounced = debounce(this.autosaveBook, 500)
-                }
-                this.autosaveDebounced()
+                clearTimeout(this.autosaveTimer)
+                this.autosaveTimer = setTimeout(this.autosaveBook, 500)
             },
             deep: true
         }
     },
     created() {
         this.fetchBook()
+        this.stopWatching = watchForOutsideChanges(this.loadOutsideChange, this.showBook)
+    },
+    beforeUnmount() {
+        this.stopWatching()
+        this.left = true
     }
 }
 </script>

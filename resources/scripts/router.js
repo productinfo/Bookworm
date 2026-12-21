@@ -7,6 +7,8 @@ import ManageAuthors from '@/scripts/views/ManageAuthors.vue'
 import ManageSeries from '@/scripts/views/ManageSeries.vue'
 import ManageBookTypes from '@/scripts/views/ManageBookTypes.vue'
 import Import from '@/scripts/views/Import.vue'
+import RecycleBin from '@/scripts/views/RecycleBin.vue'
+import ConnectAiApps from '@/scripts/views/ConnectAiApps.vue'
 import Book from '@/scripts/views/Book.vue'
 
 const routes = [
@@ -16,6 +18,8 @@ const routes = [
     { path: '/manage/series', component: ManageSeries },
     { path: '/manage/book-types', component: ManageBookTypes },
     { path: '/import', component: Import },
+    { path: '/recycle-bin', component: RecycleBin },
+    { path: '/connect-ai-apps', component: ConnectAiApps },
     {
         path: '/book/:id',
         component: Book,

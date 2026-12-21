@@ -37,7 +37,9 @@ export function getRouteTitle(route) {
         '/manage/authors': 'Manage Authors',
         '/manage/series': 'Manage Series',
         '/manage/book-types': 'Manage Book Types',
-        '/import': 'Import'
+        '/import': 'Import',
+        '/recycle-bin': 'Recycle Bin',
+        '/connect-ai-apps': 'Connect AI Apps'
     }
 
     return routeTitles[route.path] || DEFAULT_TITLE

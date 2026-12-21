@@ -89,6 +89,7 @@
 
 <script>
 import { getBookTypes } from '@/scripts/sharedData.js'
+import { askQuietly, watchForOutsideChanges } from '@/scripts/utils/outsideChanges.js'
 
 export default {
     props: {
@@ -190,25 +191,45 @@ export default {
             this.paginator.currentPage = page
             this.loading = true
 
-            const baseRoute = this.route.includes('?') ? this.route + '&' : this.route + '?'
-
-            axios.get(`${baseRoute}page=${page}&filter=${encodeURIComponent(this.filter)}`).then(response => {
+            axios.get(this.itemsUrl(page)).then(response => {
                 const data = response.data
                 if(!data.paginator) {
                     console.error('GridView: Route does not implement laravel pagination')
                     return
                 }
 
-                this.items = data.paginator.data
-                this.paginator.currentPage = data.paginator.current_page
-                this.paginator.lastPage = data.paginator.last_page
-                this.paginator.from = data.paginator.from
-                this.paginator.to = data.paginator.to
-                this.paginator.total = data.paginator.total
-                this.paginator.unfilteredTotal = data.unfiltered_total
+                this.showItems(data)
                 this.loading = false
                 this.refreshing = false
             })
+        },
+        itemsUrl(page) {
+            const route = this.route + (this.route.includes('?') ? '&' : '?')
+            return `${route}page=${page}&filter=${encodeURIComponent(this.filter)}`
+        },
+        showItems(data) {
+            this.shownData = JSON.stringify(data)
+            this.items = data.paginator.data
+            this.paginator.currentPage = data.paginator.current_page
+            this.paginator.lastPage = data.paginator.last_page
+            this.paginator.from = data.paginator.from
+            this.paginator.to = data.paginator.to
+            this.paginator.total = data.paginator.total
+            this.paginator.unfilteredTotal = data.unfiltered_total
+        },
+        async loadOutsideChange() {
+            const url = this.itemsUrl(this.paginator.currentPage)
+            const shown = this.shownData
+            if (!shown || this.loading || this.items.some(item => item.editingType)) {
+                return
+            }
+
+            const { data } = await askQuietly(url)
+
+            // Another page, filter or refresh asked for meanwhile makes this answer old.
+            if (this.shownData === shown && !this.loading && url === this.itemsUrl(this.paginator.currentPage) && JSON.stringify(data) !== shown) {
+                return data
+            }
         },
         refreshData() {
             this.refreshing = true
@@ -227,10 +248,8 @@ export default {
 
             this.$nextTick(() => {
                 const bookId = item.book_id || item.id
-                const selectElement = this.$refs[`typeSelect-${bookId}`]
-                if (selectElement && selectElement.focus) {
-                    selectElement.focus()
-                }
+                // An array, as the select is inside a v-for. Leaving the select is what ends the edit.
+                this.$refs[`typeSelect-${bookId}`]?.[0]?.focus()
             })
         },
         async saveBookType(item) {
@@ -277,6 +296,10 @@ export default {
                 this.refreshData()
             })
         }
+        this.stopWatching = watchForOutsideChanges(this.loadOutsideChange, this.showItems)
+    },
+    beforeUnmount() {
+        this.stopWatching()
     }
 }
 </script>

@@ -18,6 +18,7 @@
             </div>
             <div class="d-f flex-ai-c" style="gap: 0.5em;">
                 <button @click="showAddBookModal = true">+ Add Book</button>
+                <button class="secondary" @click="$router.push('/recycle-bin')">Recycle Bin</button>
                 <Tabs
                     :tabs="viewModeOptions"
                     v-model="viewMode"
@@ -42,6 +43,7 @@
         </div>
         <Modal v-model:showModal="showModal">
             <template #title>{{ book.book }} by {{ book.author }}</template>
+            <ChangedElsewhere v-if="changedElsewhere" @load="loadLatest" />
             <form @submit.prevent="updateBook">
                 <div class="form-group">
                     <label>Status</label>
@@ -69,7 +71,7 @@
                 <div class="form-group">
                     <label>Notes</label>
                     <PlainNotes v-if="book.notes_type !== 2" v-model="book.notes" />
-                    <DateMarkedNotes v-else v-model="book.notes" />
+                    <DateMarkedNotes v-else ref="dateMarkedNotes" v-model="book.notes" />
                 </div>
                 <div class="form-group">
                     <label>Reading Medium</label>
@@ -83,6 +85,7 @@
 </template>
 
 <script>
+import ChangedElsewhere from '@/scripts/components/ChangedElsewhere.vue'
 import DataTable from '@/scripts/components/DataTable.vue'
 import DateMarkedNotes from '@/scripts/components/DateMarkedNotes.vue'
 import GridView from '@/scripts/components/GridView.vue'
@@ -92,9 +95,11 @@ import PlainNotes from '@/scripts/components/PlainNotes.vue'
 import Tabs from '@/scripts/components/Tabs.vue'
 import AddBookModal from '@/scripts/components/AddBookModal.vue'
 import { getBookTypes, ratings } from '@/scripts/sharedData.js'
+import { findArrivedSave, gotNoAnswer } from '@/scripts/utils/unansweredSaves.js'
 
 export default {
     components: {
+        ChangedElsewhere,
         DataTable,
         DateMarkedNotes,
         GridView,
@@ -139,6 +144,9 @@ export default {
             fieldHtml: ['notes'],
             showModal: false,
             showAddBookModal: false,
+            changedElsewhere: false,
+            // The copies of this book sent from the dialog that got no answer, which may or may not have arrived.
+            unanswered: [],
             book: {},
             ratings
         }
@@ -217,6 +225,10 @@ export default {
             this.$router.push({ path: `/book/${bookId}` })
         },
         startEdit(item) {
+            // Opened again, the same book may still have a save that got no answer.
+            if (item.id !== this.book.id) {
+                this.unanswered = []
+            }
             this.book = JSON.parse(JSON.stringify(item))
             if (this.book.notes_type === 2) {
                 try {
@@ -225,26 +237,67 @@ export default {
                     this.book.notes = []
                 }
             }
+            this.changedElsewhere = false
             this.showModal = true
         },
         updateBook() {
             let loader = this.$loading.show()
-            const payload = { ...this.book }
-            if (payload.notes_type === 2) {
-                payload.notes = JSON.stringify(payload.notes)
-            }
-            axios.put(`/json/user/books/${this.book.id}`, payload).then(() => {
+            const book = JSON.parse(JSON.stringify(this.book))
+            axios.put(`/json/user/books/${this.book.id}`, book, { keepPage: true }).then(() => {
+                this.unanswered = []
                 this.bus.emit('refreshDataTable')
                 this.showModal = false
                 loader.hide()
                 this.$snotify.success('Book Updated')
-            }).catch(response => {
+            }).catch(async response => {
                 loader.hide()
-                this.$snotify.error(response.data)
+                if (response.status === 409) {
+                    let arrived
+                    try {
+                        arrived = await findArrivedSave(this.book.book_id, this.unanswered)
+                    } catch {
+                        this.tellNoAnswer()
+                        return
+                    }
+                    if (arrived) {
+                        this.book.revision = arrived.revision
+                        this.unanswered = []
+                        this.updateBook()
+                        return
+                    }
+                    this.changedElsewhere = true
+                    return
+                }
+                if (response.status === 401) {
+                    this.$snotify.error('Not saved, because you are signed out. Sign in again in another tab, then press Save here.')
+                    return
+                }
+                if (gotNoAnswer(response)) {
+                    this.unanswered.push(book)
+                    this.tellNoAnswer()
+                    return
+                }
+                this.$snotify.error(response.status === 404 ? 'This book is no longer on your list' : response.data)
             })
         },
+        tellNoAnswer() {
+            this.$snotify.error('This may not be saved, because Bookworm did not answer. Press Save again once you are back online.')
+        },
+        loadLatest() {
+            // Nothing can be typed or opened meanwhile, which the answer would replace.
+            let loader = this.$loading.show()
+            axios.get(`/json/books/${this.book.book_id}`).then(({ data }) => {
+                const { status, started_reading, completed_reading, rating, notes, notes_type, reading_medium, revision } = data
+                // A note left open holds text from the old copy, and saving it would undo the new one.
+                this.$refs.dateMarkedNotes?.cancelEdit()
+                Object.assign(this.book, { status, started_reading, completed_reading, rating, notes, notes_type, reading_medium, revision })
+                this.changedElsewhere = false
+            }).catch(() => {
+                this.$snotify.error('Could not load the latest version')
+            }).then(() => loader.hide())
+        },
         deleteItem(item) {
-            if(!confirm('Are you sure?')) {
+            if(!confirm(`Move "${item.book}" to the Recycle Bin?\n\nYou can restore it from there, with its notes.`)) {
                 return
             }
             let loader = this.$loading.show()
@@ -252,7 +305,7 @@ export default {
                 this.bus.emit('refreshDataTable')
                 this.showModal = false
                 loader.hide()
-                this.$snotify.success('Book Removed from Your Library')
+                this.$snotify.success('Moved to the Recycle Bin')
             }).catch(response => {
                 loader.hide()
                 this.$snotify.error(response.data)
